@@ -8,6 +8,8 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      JAVA_TOOL_OPTIONS: "-Dfile.encoding=UTF-8"
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -30,9 +32,6 @@ jobs:
           $script = $script -replace "C:\\Users\\pavel\.kryuchkov\\AppData\\Local\\Temp\\opencode\\chery_ota\\sdk", $sdk
           $script = $script -replace "Z:\\soc 2\\AutoHeatApp", (Get-Location).Path
           $script = $script -replace "C:\\Users\\pavel\.kryuchkov\\AppData\\Local\\Temp\\opencode\\ah_build", "$env:TEMP\ah_build"
-          
-          # Добавляем кодировку UTF-8 для компилятора javac
-          $script = $script -replace "'-source', '1\.8'", "'-encoding', 'UTF-8', '-source', '1.8'"
           
           $btVer = (Get-ChildItem "$sdk\build-tools" | Sort-Object Name -Descending | Select-Object -First 1).Name
           $script = $script -replace "30\.0\.3", $btVer
