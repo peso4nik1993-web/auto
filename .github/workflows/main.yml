@@ -1,0 +1,50 @@
+name: Build AutoHeat APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Prepare paths and build APK
+        shell: pwsh
+        run: |
+          $jdk = "$env:JAVA_HOME\bin"
+          $sdk = "$env:ANDROID_HOME"
+          
+          # Автоматически подставляем пути GitHub-сервера в ваш build.ps1
+          $script = Get-Content ".\build.ps1" -Raw
+          $script = $script -replace "C:\\Users\\pavel\.kryuchkov\\AppData\\Local\\Temp\\opencode\\chery_ota\\tools\\jdk17\\jdk-17\.0\.21\.1\+2\\bin", $jdk
+          $script = $script -replace "C:\\Users\\pavel\.kryuchkov\\AppData\\Local\\Temp\\opencode\\chery_ota\\tools\\jdk17\\jdk-17\.0\.21\.1\+2", $env:JAVA_HOME
+          $script = $script -replace "C:\\Users\\pavel\.kryuchkov\\AppData\\Local\\Temp\\opencode\\chery_ota\\sdk", $sdk
+          $script = $script -replace "Z:\\soc 2\\AutoHeatApp", (Get-Location).Path
+          $script = $script -replace "C:\\Users\\pavel\.kryuchkov\\AppData\\Local\\Temp\\opencode\\ah_build", "$env:TEMP\ah_build"
+          
+          # Проверяем наличие build-tools 30.0.3 (если стоит новее, берем доступную)
+          $btVer = (Get-ChildItem "$sdk\build-tools" | Sort-Object Name -Descending | Select-Object -First 1).Name
+          $script = $script -replace "30\.0\.3", $btVer
+          
+          # Проверяем наличие android-30 (если стоит новее, берем доступную)
+          $platVer = (Get-ChildItem "$sdk\platforms" | Sort-Object Name -Descending | Select-Object -First 1).Name
+          $script = $script -replace "android-30", $platVer
+          
+          Set-Content ".\build.ps1" $script -Encoding UTF8
+          .\build.ps1 -Sign
+
+      - name: Upload AutoHeat.apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoHeat-APK
+          path: AutoHeat.apk
