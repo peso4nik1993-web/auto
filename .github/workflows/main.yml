@@ -24,7 +24,6 @@ jobs:
           $jdk = "$env:JAVA_HOME\bin"
           $sdk = "$env:ANDROID_HOME"
           
-          # Автоматически подставляем пути GitHub-сервера в ваш build.ps1
           $script = Get-Content ".\build.ps1" -Raw
           $script = $script -replace "C:\\Users\\pavel\.kryuchkov\\AppData\\Local\\Temp\\opencode\\chery_ota\\tools\\jdk17\\jdk-17\.0\.21\.1\+2\\bin", $jdk
           $script = $script -replace "C:\\Users\\pavel\.kryuchkov\\AppData\\Local\\Temp\\opencode\\chery_ota\\tools\\jdk17\\jdk-17\.0\.21\.1\+2", $env:JAVA_HOME
@@ -32,11 +31,12 @@ jobs:
           $script = $script -replace "Z:\\soc 2\\AutoHeatApp", (Get-Location).Path
           $script = $script -replace "C:\\Users\\pavel\.kryuchkov\\AppData\\Local\\Temp\\opencode\\ah_build", "$env:TEMP\ah_build"
           
-          # Проверяем наличие build-tools 30.0.3 (если стоит новее, берем доступную)
+          # Добавляем кодировку UTF-8 для компилятора javac
+          $script = $script -replace "'-source', '1\.8'", "'-encoding', 'UTF-8', '-source', '1.8'"
+          
           $btVer = (Get-ChildItem "$sdk\build-tools" | Sort-Object Name -Descending | Select-Object -First 1).Name
           $script = $script -replace "30\.0\.3", $btVer
           
-          # Проверяем наличие android-30 (если стоит новее, берем доступную)
           $platVer = (Get-ChildItem "$sdk\platforms" | Sort-Object Name -Descending | Select-Object -First 1).Name
           $script = $script -replace "android-30", $platVer
           
