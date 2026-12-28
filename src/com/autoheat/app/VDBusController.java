@@ -17,18 +17,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Thin, defensive wrapper around the Desay SV VDBus client library.
- *
- * <p>Protocol used by the firmware (verified in SVHvac / SVVrControl / SVScenario):
- * <ul>
- *   <li>Read: {@code VDBus.getOnce(new VDEvent(module, {"CMD_ID": cmd}))},
- *       answer payload contains {@code "VALUE"} as {@code int[]}.</li>
- *   <li>Write: {@code VDBus.set(new VDEvent(module, {"CMD_ID": cmd, "VALUE": int[]}))}.</li>
- *   <li>Subscribe: {@code VDBus.subscribe(new VDEvent(module, {"CMD_ID_ARRAY": int[]}), stub)},
- *       callback payload contains {@code "CMD_ID"} and {@code "VALUE"}.</li>
- * </ul>
- *
- * <p>Module IDs:
- * CAR_SETTING=327681, READONLY_INFO=327684, HVAC=327690.
  */
 public final class VDBusController {
     private static final String TAG = "AutoHeat.VDBus";
@@ -44,11 +32,18 @@ public final class VDBusController {
     public static final int CMD_HVAC_AUTO = 4;
     public static final int CMD_HVAC_DRIVER_SEAT_HEAT = 5;
     public static final int CMD_HVAC_PASSENGER_SEAT_HEAT = 6;
+    public static final int CMD_HVAC_LEFT_SEAT_HEAT_ALT = 7;
+    public static final int CMD_HVAC_RIGHT_SEAT_HEAT_ALT = 8;
     public static final int CMD_HVAC_POWER = 9;
     public static final int CMD_HVAC_AC = 18;
     public static final int CMD_HVAC_OUTSIDE_TEMP_C = 19;
+    public static final int CMD_HVAC_OUTSIDE_TEMP_20 = 20;
+    public static final int CMD_HVAC_OUTSIDE_TEMP_21 = 21;
+    public static final int CMD_HVAC_OUTSIDE_TEMP_24 = 24;
     public static final int CMD_HVAC_OUTSIDE_TEMP_F = 27;
     public static final int CMD_HVAC_FRONT_GLASS_HEAT = 65;
+    public static final int CMD_HVAC_SEAT_HEAT_66 = 66;
+    public static final int CMD_HVAC_SEAT_HEAT_67 = 67;
 
     // MODULE_CAR_SETTING commands.
     public static final int CMD_CAR_DRIVER_SEAT_HEAT = 95;
@@ -63,7 +58,6 @@ public final class VDBusController {
     public static final int CMD_READONLY_ENGINE_STATE = 74;
 
     // Values.
-    /** Value 1 means ON for HVAC 9/4/18/65 and CAR_SETTING 160; 2 means OFF for HVAC 4/18/65. */
     public static final int SWITCH_ON = 1;
     public static final int SEAT_HEAT_LEVEL_1 = 1;
     public static final int SEAT_HEAT_LEVEL_2 = 2;
@@ -81,7 +75,7 @@ public final class VDBusController {
     private static final String KEY_VALUE = "VALUE";
 
     private static final int[] HVAC_SUB_IDS = {
-            1, 3, 4, 5, 6, 9, 18, 19, 24, 27, 65, 80
+            1, 3, 4, 5, 6, 7, 8, 9, 18, 19, 20, 21, 24, 27, 65, 66, 67, 80
     };
     private static final int[] CAR_SETTING_SUB_IDS = {
             93, 94, 95, 96, 160
@@ -91,7 +85,6 @@ public final class VDBusController {
     };
 
     public interface Listener {
-        /** May be called from a binder/poll thread; listeners must dispatch to their own thread if needed. */
         void onVdbusStateChanged();
     }
 
@@ -111,24 +104,27 @@ public final class VDBusController {
     private volatile int pollCounter;
     private volatile long lastUpdateElapsed;
 
-    // Live signals. VALUE_UNKNOWN / INVALID_TEMP mean "no data".
-    private volatile int engineState = VALUE_UNKNOWN;      // READONLY 74, 1 = running
-    private volatile int engineRpm = VALUE_UNKNOWN;        // READONLY 62
-    private volatile int remoteStart = VALUE_UNKNOWN;      // READONLY 60 (hypothesis/dictionary)
-    private volatile int ignition = VALUE_UNKNOWN;         // READONLY 14
-    private volatile int carPowerMode = VALUE_UNKNOWN;     // READONLY 13
-    private volatile int outsideTempC = INVALID_TEMP;      // HVAC 19 (raw: step 0.5 C, offset +40)
+    // Live signals.
+    private volatile int engineState = VALUE_UNKNOWN;
+    private volatile int engineRpm = VALUE_UNKNOWN;
+    private volatile int remoteStart = VALUE_UNKNOWN;
+    private volatile int ignition = VALUE_UNKNOWN;
+    private volatile int carPowerMode = VALUE_UNKNOWN;
+    private volatile int outsideTempC = INVALID_TEMP;      // HVAC 19
+    private volatile int outsideTemp20 = INVALID_TEMP;     // HVAC 20
+    private volatile int outsideTemp21 = INVALID_TEMP;     // HVAC 21
+    private volatile int outsideTemp24 = INVALID_TEMP;     // HVAC 24
     private volatile int outsideTempF = INVALID_TEMP;      // HVAC 27
-    private volatile int strMcuMode = VALUE_UNKNOWN;       // VEHICLE_HAL 20758
+    private volatile int strMcuMode = VALUE_UNKNOWN;
 
-    // Read-back state of actuators (for diagnostics).
-    private volatile int hvacPower = VALUE_UNKNOWN;        // HVAC 9
-    private volatile int hvacAuto = VALUE_UNKNOWN;         // HVAC 4
-    private volatile int hvacAc = VALUE_UNKNOWN;           // HVAC 18
-    private volatile int frontGlassHeat = VALUE_UNKNOWN;   // HVAC 65
-    private volatile int steeringWheelHeat = VALUE_UNKNOWN;// CAR_SETTING 160
-    private volatile int driverSeatHeat = VALUE_UNKNOWN;   // HVAC 5
-    private volatile int passengerSeatHeat = VALUE_UNKNOWN;// HVAC 6
+    // Read-back state of actuators.
+    private volatile int hvacPower = VALUE_UNKNOWN;
+    private volatile int hvacAuto = VALUE_UNKNOWN;
+    private volatile int hvacAc = VALUE_UNKNOWN;
+    private volatile int frontGlassHeat = VALUE_UNKNOWN;
+    private volatile int steeringWheelHeat = VALUE_UNKNOWN;
+    private volatile int driverSeatHeat = VALUE_UNKNOWN;
+    private volatile int passengerSeatHeat = VALUE_UNKNOWN;
 
     private final IVDBusNotify.Stub carInfoNotifyStub = new IVDBusNotify.Stub() {
         @Override
@@ -151,8 +147,6 @@ public final class VDBusController {
                 carInfoConnected = true;
                 pollCounter = 0;
                 Log.i(TAG, "CAR_INFO connected");
-                // Re-register on every (re)connect. VDBus drops one-shot local callbacks after
-                // the first connection, so subscription has to be renewed after reconnect.
                 subscribeCarInfo();
                 notifyListeners();
             } else if (serviceType == VDServiceDef.ServiceType.VEHICLE_HAL) {
@@ -200,10 +194,6 @@ public final class VDBusController {
         return sInstance;
     }
 
-    /**
-     * Initializes VDBus once per process, keeps CAR_INFO bound and starts subscriptions.
-     * Safe to call from Application, Service and Activity.
-     */
     public void start() {
         synchronized (initLock) {
             if (started) {
@@ -212,8 +202,6 @@ public final class VDBusController {
             started = true;
             try {
                 vdbus = VDBus.getDefault();
-                // Passing the CAR_INFO service name keeps it bound and lets VDConnector
-                // reconnect automatically after binder death (important during screen off).
                 ArrayList<String> keepBound = new ArrayList<>();
                 keepBound.add(VDServiceDef.CAR_INFO_SERVICE_NAME);
                 vdbus.init(appContext, null, keepBound);
@@ -241,11 +229,8 @@ public final class VDBusController {
                 } catch (Throwable t) {
                     Log.e(TAG, "bindService(CAR_INFO) failed", t);
                 }
-            } else {
-                Log.w(TAG, CAR_INFO_PACKAGE + " is not installed; VDBus CAR_INFO unavailable");
             }
 
-            // Optional raw VEHICLE_HAL channel for the MCU power mode (STR) flag.
             try {
                 vdbus.addSubscribe(RAW_VEHICLE_HAL_MCU_POWER_MODE);
                 vdbus.registerVDNotifyListener(rawNotifyListener);
@@ -275,7 +260,6 @@ public final class VDBusController {
             vdbus.subscribe(new VDEvent(MODULE_HVAC, bundleWithIds(HVAC_SUB_IDS)), carInfoNotifyStub);
             vdbus.subscribe(new VDEvent(MODULE_CAR_SETTING, bundleWithIds(CAR_SETTING_SUB_IDS)), carInfoNotifyStub);
             vdbus.subscribe(new VDEvent(MODULE_READONLY_INFO, bundleWithIds(READONLY_SUB_IDS)), carInfoNotifyStub);
-            Log.i(TAG, "CAR_INFO subscriptions registered");
         } catch (Throwable t) {
             Log.w(TAG, "subscribeCarInfo failed", t);
         }
@@ -287,10 +271,6 @@ public final class VDBusController {
         return bundle;
     }
 
-    /**
-     * Polls critical signals synchronously. Must be called from a background thread only
-     * (the service worker thread).
-     */
     public void poll() {
         if (!started || !inited || vdbus == null) {
             return;
@@ -299,17 +279,18 @@ public final class VDBusController {
         int step = pollCounter++;
 
         if (carInfoConnected) {
-            // Critical for the auto-heat decision: refresh every poll.
             changed |= pollValue(MODULE_READONLY_INFO, CMD_READONLY_ENGINE_STATE);
             changed |= pollValue(MODULE_READONLY_INFO, CMD_READONLY_ENGINE_RPM);
             changed |= pollValue(MODULE_HVAC, CMD_HVAC_OUTSIDE_TEMP_C);
+            changed |= pollValue(MODULE_HVAC, CMD_HVAC_OUTSIDE_TEMP_F);
 
-            // Diagnostics / read-back values: every 4th poll.
             if (step % 4 == 0) {
                 changed |= pollValue(MODULE_READONLY_INFO, CMD_READONLY_IGNITION);
                 changed |= pollValue(MODULE_READONLY_INFO, CMD_READONLY_CAR_POWER_MODE);
                 changed |= pollValue(MODULE_READONLY_INFO, CMD_READONLY_REMOTE_START);
-                changed |= pollValue(MODULE_HVAC, CMD_HVAC_OUTSIDE_TEMP_F);
+                changed |= pollValue(MODULE_HVAC, CMD_HVAC_OUTSIDE_TEMP_20);
+                changed |= pollValue(MODULE_HVAC, CMD_HVAC_OUTSIDE_TEMP_21);
+                changed |= pollValue(MODULE_HVAC, CMD_HVAC_OUTSIDE_TEMP_24);
                 changed |= pollValue(MODULE_HVAC, CMD_HVAC_POWER);
                 changed |= pollValue(MODULE_HVAC, CMD_HVAC_AC);
                 changed |= pollValue(MODULE_HVAC, CMD_HVAC_AUTO);
@@ -320,7 +301,6 @@ public final class VDBusController {
             }
         }
 
-        // Raw MCU power mode (STR = 10 -> Android state 40). Best effort; may be absent.
         if (vehicleHalConnected && step % 8 == 0) {
             changed |= pollRawMcuPowerMode();
         }
@@ -370,7 +350,6 @@ public final class VDBusController {
             }
             return applyStrMcuMode(values[0]);
         } catch (Throwable t) {
-            Log.w(TAG, "getOnce(VEHICLE_HAL," + RAW_VEHICLE_HAL_MCU_POWER_MODE + ") failed: " + t);
             return false;
         }
     }
@@ -388,7 +367,6 @@ public final class VDBusController {
         try {
             cmd = payload.getInt(KEY_CMD_ID, VALUE_UNKNOWN);
         } catch (Throwable t) {
-            Log.w(TAG, "Callback without CMD_ID, module=" + module, t);
             return;
         }
         if (cmd == VALUE_UNKNOWN) {
@@ -422,7 +400,6 @@ public final class VDBusController {
         }
     }
 
-    /** Extracts int[] "VALUE"; falls back to a scalar int "VALUE" just in case. */
     private static int[] readValues(Bundle payload) {
         try {
             int[] values = payload.getIntArray(KEY_VALUE);
@@ -430,7 +407,6 @@ public final class VDBusController {
                 return values;
             }
         } catch (Throwable ignored) {
-            // fall through to scalar parsing
         }
         try {
             int scalar = payload.getInt(KEY_VALUE, VALUE_UNKNOWN);
@@ -438,7 +414,6 @@ public final class VDBusController {
                 return new int[]{scalar};
             }
         } catch (Throwable ignored) {
-            // no usable value
         }
         return null;
     }
@@ -465,6 +440,12 @@ public final class VDBusController {
                     switch (cmd) {
                         case CMD_HVAC_OUTSIDE_TEMP_C:
                             return setIfChanged(outsideTempC, value, v -> outsideTempC = v);
+                        case CMD_HVAC_OUTSIDE_TEMP_20:
+                            return setIfChanged(outsideTemp20, value, v -> outsideTemp20 = v);
+                        case CMD_HVAC_OUTSIDE_TEMP_21:
+                            return setIfChanged(outsideTemp21, value, v -> outsideTemp21 = v);
+                        case CMD_HVAC_OUTSIDE_TEMP_24:
+                            return setIfChanged(outsideTemp24, value, v -> outsideTemp24 = v);
                         case CMD_HVAC_OUTSIDE_TEMP_F:
                             return setIfChanged(outsideTempF, value, v -> outsideTempF = v);
                         case CMD_HVAC_POWER:
@@ -535,6 +516,9 @@ public final class VDBusController {
             ignition = VALUE_UNKNOWN;
             carPowerMode = VALUE_UNKNOWN;
             outsideTempC = INVALID_TEMP;
+            outsideTemp20 = INVALID_TEMP;
+            outsideTemp21 = INVALID_TEMP;
+            outsideTemp24 = INVALID_TEMP;
             outsideTempF = INVALID_TEMP;
             strMcuMode = VALUE_UNKNOWN;
             hvacPower = VALUE_UNKNOWN;
@@ -547,41 +531,27 @@ public final class VDBusController {
         }
     }
 
-    /**
-     * Sends one command via MODULE_CAR_SETTING / MODULE_HVAC.
-     * Redirects legacy seat-heat commands (CAR_SETTING 95/96) to MODULE_HVAC (5/6).
-     * Returns false only when VDBus is unavailable or the call threw.
-     */
     public boolean sendCarInfoValue(int module, int cmd, int value) {
+        return sendCarInfoValues(module, cmd, new int[]{value});
+    }
+
+    public boolean sendCarInfoValues(int module, int cmd, int[] values) {
         if (!started || !inited || !carInfoInstalled || vdbus == null) {
             return false;
         }
-        int targetModule = module;
-        int targetCmd = cmd;
-        if (module == MODULE_CAR_SETTING && cmd == CMD_CAR_DRIVER_SEAT_HEAT) {
-            targetModule = MODULE_HVAC;
-            targetCmd = CMD_HVAC_DRIVER_SEAT_HEAT;
-        } else if (module == MODULE_CAR_SETTING && cmd == CMD_CAR_PASSENGER_SEAT_HEAT) {
-            targetModule = MODULE_HVAC;
-            targetCmd = CMD_HVAC_PASSENGER_SEAT_HEAT;
-        }
         try {
             Bundle payload = new Bundle();
-            payload.putInt(KEY_CMD_ID, targetCmd);
-            payload.putIntArray(KEY_VALUE, new int[]{value});
-            vdbus.set(new VDEvent(targetModule, payload));
-            Log.i(TAG, "set(" + targetModule + "," + targetCmd + ")=" + value);
+            payload.putInt(KEY_CMD_ID, cmd);
+            payload.putIntArray(KEY_VALUE, values);
+            vdbus.set(new VDEvent(module, payload));
+            Log.i(TAG, "set(" + module + "," + cmd + ") len=" + values.length);
             return true;
         } catch (Throwable t) {
-            Log.e(TAG, "set(" + targetModule + "," + targetCmd + ") failed", t);
+            Log.e(TAG, "set(" + module + "," + cmd + ") failed", t);
             return false;
         }
     }
 
-    /**
-     * Called with true on ACTION_SCREEN_ON: a display that is on cannot be in STR,
-     * so drop a possibly stale STR latch until a fresh MCU event arrives.
-     */
     public void onScreenInteractive(boolean interactive) {
         if (!interactive) {
             return;
@@ -617,70 +587,34 @@ public final class VDBusController {
         }
     }
 
-    // ---- State accessors -------------------------------------------------
-
-    public boolean isStarted() {
-        return started;
-    }
-
-    public boolean isInited() {
-        return inited;
-    }
-
-    public boolean isCarInfoInstalled() {
-        return carInfoInstalled;
-    }
-
-    public boolean isCarInfoConnected() {
-        return carInfoConnected;
-    }
-
-    public boolean isVehicleHalConnected() {
-        return vehicleHalConnected;
-    }
-
-    public long getLastUpdateElapsed() {
-        return lastUpdateElapsed;
-    }
-
-    public int getEngineState() {
-        return engineState;
-    }
-
-    public int getEngineRpm() {
-        return engineRpm;
-    }
-
-    public int getRemoteStart() {
-        return remoteStart;
-    }
-
-    public int getIgnition() {
-        return ignition;
-    }
-
-    public int getCarPowerMode() {
-        return carPowerMode;
-    }
+    public boolean isStarted() { return started; }
+    public boolean isInited() { return inited; }
+    public boolean isCarInfoInstalled() { return carInfoInstalled; }
+    public boolean isCarInfoConnected() { return carInfoConnected; }
+    public boolean isVehicleHalConnected() { return vehicleHalConnected; }
+    public long getLastUpdateElapsed() { return lastUpdateElapsed; }
+    public int getEngineState() { return engineState; }
+    public int getEngineRpm() { return engineRpm; }
+    public int getRemoteStart() { return remoteStart; }
+    public int getIgnition() { return ignition; }
+    public int getCarPowerMode() { return carPowerMode; }
 
     public boolean hasEngineData() {
         return engineState != VALUE_UNKNOWN || engineRpm != VALUE_UNKNOWN;
     }
 
-    /** Engine is considered running when READONLY 74 == 1 or RPM (62) > 0. */
     public boolean isEngineRunning() {
         return engineState == 1 || engineRpm > 0;
     }
 
     /**
      * Outside temperature in Celsius: HVAC 19 on Chery/Jaecoo VDBus uses step 0.5 C
-     * with +40 offset (raw 76 -> -2 C, raw 80 -> 0 C), falling back to HVAC 27.
-     * Returns {@link #INVALID_TEMP} when no reliable value is available.
+     * with +55 offset (raw 120 -> +5 C), or HVAC 20/21/27 if available.
      */
     public int getOutsideTempC() {
         int rawC = outsideTempC;
         if (rawC != INVALID_TEMP && rawC >= 0 && rawC <= 260) {
-            return (int) Math.round(rawC * 0.5d) - 40;
+            return (int) Math.round(rawC * 0.5d) - 55;
         }
         int f = outsideTempF;
         if (f != INVALID_TEMP && f >= -76 && f <= 212) {
@@ -689,9 +623,16 @@ public final class VDBusController {
         return INVALID_TEMP;
     }
 
-    /** Raw VDBus value for HVAC 19 (diagnostics). */
-    public int getRawOutsideTempC() {
-        return outsideTempC;
+    public String getTempDiagnostics() {
+        return "raw19=" + fmtRaw(outsideTempC)
+                + ", 20=" + fmtRaw(outsideTemp20)
+                + ", 21=" + fmtRaw(outsideTemp21)
+                + ", 24=" + fmtRaw(outsideTemp24)
+                + ", F27=" + fmtRaw(outsideTempF);
+    }
+
+    private static String fmtRaw(int v) {
+        return v == INVALID_TEMP ? "-" : String.valueOf(v);
     }
 
     public boolean hasOutsideTemp() {
@@ -702,40 +643,16 @@ public final class VDBusController {
         return strMcuMode == MCU_MODE_STR;
     }
 
-    /** Android power state corresponding to MCU mode: 10 -> 40 (STR), otherwise -1. */
     public int getStrPowerState() {
         return isStrActive() ? 40 : -1;
     }
 
-    public int getStrMcuMode() {
-        return strMcuMode;
-    }
-
-    public int getHvacPower() {
-        return hvacPower;
-    }
-
-    public int getHvacAuto() {
-        return hvacAuto;
-    }
-
-    public int getHvacAc() {
-        return hvacAc;
-    }
-
-    public int getFrontGlassHeat() {
-        return frontGlassHeat;
-    }
-
-    public int getSteeringWheelHeat() {
-        return steeringWheelHeat;
-    }
-
-    public int getDriverSeatHeat() {
-        return driverSeatHeat;
-    }
-
-    public int getPassengerSeatHeat() {
-        return passengerSeatHeat;
-    }
+    public int getStrMcuMode() { return strMcuMode; }
+    public int getHvacPower() { return hvacPower; }
+    public int getHvacAuto() { return hvacAuto; }
+    public int getHvacAc() { return hvacAc; }
+    public int getFrontGlassHeat() { return frontGlassHeat; }
+    public int getSteeringWheelHeat() { return steeringWheelHeat; }
+    public int getDriverSeatHeat() { return driverSeatHeat; }
+    public int getPassengerSeatHeat() { return passengerSeatHeat; }
 }

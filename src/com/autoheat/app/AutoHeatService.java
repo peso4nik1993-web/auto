@@ -12,7 +12,6 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
-import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
@@ -36,7 +35,6 @@ public class AutoHeatService extends Service {
     private static final long POLL_INTERVAL_ACTIVE_MS = 500L;
     private static final long POLL_INTERVAL_IDLE_MS = 2000L;
     private static final long WAKE_LOCK_TIMEOUT_MS = 30L * 60L * 1000L;
-    /** Safety delay: heaters are switched on no earlier than this after engine start. */
     private static final long ENGINE_START_DELAY_MS = 15_000L;
     private static final int MANUAL_TEST_MAX_RETRIES = 10;
     private static final long MANUAL_TEST_RETRY_DELAY_MS = 500L;
@@ -52,20 +50,12 @@ public class AutoHeatService extends Service {
 
     private volatile boolean destroyed;
     private volatile boolean screenOffFlag;
-    /** True from the moment a running engine is first observed until it is observed off. */
     private boolean engineWasRunning;
-    /** {@link SystemClock#elapsedRealtime()} when the current engine run was first observed. */
     private long engineStartedAtElapsed;
-    /**
-     * One-shot fuse for the current engine run: once auto-heat has fired (or the temperature was
-     * already too warm, or the engine was found running without an active screen-off/STR state),
-     * no second activation happens until the engine is observed off and started again.
-     */
     private boolean engineCycleLatched;
     private int manualTestRetries;
     private String lastNotificationText = "";
 
-    /** Dynamically registered for SCREEN_OFF / SCREEN_ON (screen state is not statically registerable). */
     private BootAndScreenReceiver screenReceiver;
 
     private final VDBusController.Listener vdbusListener = new VDBusController.Listener() {
@@ -102,27 +92,22 @@ public class AutoHeatService extends Service {
         }
     };
 
-    // ---- Static helpers --------------------------------------------------
-
     public static boolean isRunning() {
         return sRunning;
     }
 
-    /** Starts (or sends an action to) the foreground service. */
     public static void startWithAction(Context context, String action) {
         Intent intent = new Intent(context.getApplicationContext(), AutoHeatService.class);
         intent.setAction(action);
         startIntent(context, intent);
     }
 
-    /** Starts the service and asks it to run the manual heater test. */
     public static void startTest(Context context) {
         startWithAction(context, ACTION_TEST_HEATERS);
     }
 
     private static void startIntent(Context context, Intent intent) {
         try {
-            // minSdk is 26; startForegroundService is available on O+ (API 26+).
             context.startForegroundService(intent);
         } catch (Throwable t) {
             Log.e(TAG, "startForegroundService failed for " + intent.getAction(), t);
@@ -133,8 +118,6 @@ public class AutoHeatService extends Service {
             }
         }
     }
-
-    // ---- Lifecycle -------------------------------------------------------
 
     @Override
     public void onCreate() {
@@ -160,11 +143,7 @@ public class AutoHeatService extends Service {
         worker = new Handler(workerThread.getLooper());
         controller.addListener(vdbusListener);
 
-        // React to screen off/on while the service is running.
         registerScreenReceiver();
-
-        // Ask the system to not put this app into battery-optimization doze so the monitor
-        // keeps working with the screen off for many hours.
         requestIgnoreBatteryOptimizations();
 
         worker.post(new Runnable() {
@@ -228,8 +207,6 @@ public class AutoHeatService extends Service {
         super.onDestroy();
     }
 
-    // ---- Screen receiver (dynamic) --------------------------------------
-
     private void registerScreenReceiver() {
         if (screenReceiver != null) {
             return;
@@ -240,7 +217,6 @@ public class AutoHeatService extends Service {
         filter.addAction(Intent.ACTION_SCREEN_ON);
         try {
             registerReceiver(screenReceiver, filter);
-            Log.i(TAG, "Screen receiver registered");
         } catch (Throwable t) {
             Log.w(TAG, "registerScreenReceiver failed", t);
         }
@@ -258,13 +234,6 @@ public class AutoHeatService extends Service {
         screenReceiver = null;
     }
 
-    // ---- Battery optimization -------------------------------------------
-
-    /**
-     * On Android 6+ asks the user (or silently, for system-UID apps) to ignore battery
-     * optimizations for this package so the monitor is not dozed while the screen is off
-     * and the engine is running.
-     */
     private void requestIgnoreBatteryOptimizations() {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
             try {
@@ -275,7 +244,6 @@ public class AutoHeatService extends Service {
                     intent.setData(Uri.parse("package:" + getPackageName()));
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     startActivity(intent);
-                    Log.i(TAG, "Battery-optimization ignore requested");
                 }
             } catch (Throwable t) {
                 Log.w(TAG, "requestIgnoreBatteryOptimizations failed", t);
@@ -283,13 +251,10 @@ public class AutoHeatService extends Service {
         }
     }
 
-    // ---- Actions ---------------------------------------------------------
-
     private void handleAction(String action) {
         Log.i(TAG, "handleAction: " + action);
         if (ACTION_SCREEN_OFF.equals(action)) {
             screenOffFlag = true;
-            // Evaluate immediately, then poll faster while screen is off.
             evaluate("screen_off");
             ensureWakeLock();
             updateNotification();
@@ -310,7 +275,6 @@ public class AutoHeatService extends Service {
             manualTestRetries = 0;
             runManualTest();
         } else {
-            // ACTION_START: BOOT_COMPLETED / app opened / restart.
             screenOffFlag = !powerManager.isInteractive();
             controller.poll();
             evaluate("start");
@@ -339,8 +303,6 @@ public class AutoHeatService extends Service {
         return controller != null && controller.isStrActive();
     }
 
-    // ---- Wake lock -------------------------------------------------------
-
     private void ensureWakeLock() {
         if (wakeLock == null || destroyed) {
             return;
@@ -348,7 +310,6 @@ public class AutoHeatService extends Service {
         if (isMonitoringActive()) {
             if (!wakeLock.isHeld()) {
                 wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
-                Log.i(TAG, "Partial wake lock acquired");
             }
         } else {
             releaseWakeLock();
@@ -362,38 +323,29 @@ public class AutoHeatService extends Service {
         try {
             if (wakeLock.isHeld()) {
                 wakeLock.release();
-                Log.i(TAG, "Partial wake lock released");
             }
         } catch (Throwable t) {
             Log.w(TAG, "Wake lock release failed", t);
         }
     }
 
-    // ---- Auto-heat logic -------------------------------------------------
-
     private void evaluate(String reason) {
         if (destroyed || controller == null) {
             return;
         }
         if (!controller.isCarInfoConnected()) {
-            // Without a connection the engine state is unknown; start a fresh cycle next time
-            // so the 15-second delay and one-shot latch are always applied to the new data.
             resetEngineCycle("vdbus_disconnected");
             return;
         }
 
         boolean engineRunning = controller.isEngineRunning();
         if (!engineRunning) {
-            if (engineWasRunning || engineCycleLatched) {
-                Log.i(TAG, "Engine is off (reason=" + reason + "), reset engine-cycle fuses");
-            }
             resetEngineCycle("engine_off");
             return;
         }
 
         long now = SystemClock.elapsedRealtime();
         if (!engineWasRunning) {
-            // Rising edge "engine not running -> running": arm both fuses for this engine run.
             engineWasRunning = true;
             engineStartedAtElapsed = now;
             engineCycleLatched = false;
@@ -403,28 +355,21 @@ public class AutoHeatService extends Service {
         }
 
         if (engineCycleLatched) {
-            // Fuse 2: already handled in this engine run, never trigger a second time.
             return;
         }
 
         long runningForMs = now - engineStartedAtElapsed;
         if (runningForMs < ENGINE_START_DELAY_MS) {
-            // Fuse 1: wait 15 seconds after engine start before switching anything on.
-            Log.i(TAG, "Engine running for " + runningForMs + " ms; waiting for 15 s delay");
             return;
         }
 
         if (!isMonitoringActive()) {
-            // Engine ran for 15+ s while the screen was on; do not fire retroactively.
             engineCycleLatched = true;
-            Log.i(TAG, "Engine start delay elapsed, but screen is on / no STR (reason=" + reason
-                    + "); auto-heat is latched off for this engine run");
             return;
         }
 
         int tempC = controller.getOutsideTempC();
         if (tempC == VDBusController.INVALID_TEMP) {
-            Log.i(TAG, "Engine running while monitoring active, but outside temperature is unknown");
             return;
         }
 
@@ -433,11 +378,8 @@ public class AutoHeatService extends Service {
         String thresholdText = Formatters.formatTemp(thresholdC);
 
         if (tempC < thresholdC) {
-            Log.i(TAG, "Trigger: engine=on for " + runningForMs + " ms, outside=" + tempText
-                    + " < " + thresholdText + ", reason=" + reason);
             boolean sent = applyHeaters("auto", tempText, thresholdText);
             if (sent) {
-                // Fuse 2: block any repeated activation until the engine is restarted.
                 engineCycleLatched = true;
             }
         } else {
@@ -449,11 +391,7 @@ public class AutoHeatService extends Service {
         }
     }
 
-    /** Clears the engine-run tracking so the next observed start gets a fresh 15 s delay + latch. */
     private void resetEngineCycle(String why) {
-        if (engineWasRunning || engineCycleLatched) {
-            Log.i(TAG, "resetEngineCycle(" + why + ")");
-        }
         engineWasRunning = false;
         engineStartedAtElapsed = 0L;
         engineCycleLatched = false;
@@ -500,12 +438,8 @@ public class AutoHeatService extends Service {
     }
 
     /**
-     * Sends the heater / climate command sequence. Mirrors firmware sequences:
-     * SVHvac HvacModel.i() (HVAC 9=1 then steering 160=1),
-     * SVVrControl (HVAC 18=1, 150 ms later AUTO 4=1 / front glass heat 65=1).
-     *
-     * @param source "auto" or "manual"
-     * @return true when all immediate commands were handed to VDBus
+     * Force-enables HVAC climate control first (if off), waits 250 ms for the HVAC ECU to wake up,
+     * and then sends steering wheel, windshield, and seat heating commands across candidate IDs/formats.
      */
     private boolean applyHeaters(String source, String tempText, String thresholdText) {
         if (controller == null || !controller.isCarInfoConnected()) {
@@ -519,26 +453,12 @@ public class AutoHeatService extends Service {
         final boolean passengerSeat = settings.isPassengerSeatEnabled();
         final boolean windshield = settings.isWindshieldEnabled();
 
+        // Step 1: Force-enable climate control (HVAC POWER = 1) first so the HVAC module wakes up.
         boolean ok = true;
-        // Climate control is always enabled on trigger.
         ok &= controller.sendCarInfoValue(VDBusController.MODULE_HVAC,
-                VDBusController.CMD_HVAC_POWER, 1);
-        ok &= controller.sendCarInfoValue(VDBusController.MODULE_HVAC,
-                VDBusController.CMD_HVAC_AC, 1);
-        if (steering) {
-            ok &= controller.sendCarInfoValue(VDBusController.MODULE_CAR_SETTING,
-                    VDBusController.CMD_CAR_STEERING_WHEEL_HEAT, 1);
-        }
-        if (driverSeat) {
-            ok &= controller.sendCarInfoValue(VDBusController.MODULE_CAR_SETTING,
-                    VDBusController.CMD_CAR_DRIVER_SEAT_HEAT, VDBusController.SEAT_HEAT_LEVEL_1);
-        }
-        if (passengerSeat) {
-            ok &= controller.sendCarInfoValue(VDBusController.MODULE_CAR_SETTING,
-                    VDBusController.CMD_CAR_PASSENGER_SEAT_HEAT, VDBusController.SEAT_HEAT_LEVEL_1);
-        }
+                VDBusController.CMD_HVAC_POWER, VDBusController.SWITCH_ON);
 
-        // Second group after 150 ms, same as SVVrControl's FRONT_WINDOW_HEAT / AUTO sequences.
+        // Step 2: After 250 ms send AUTO + all enabled heaters.
         final String sourceFinal = source;
         Handler h = worker;
         if (h != null) {
@@ -548,15 +468,29 @@ public class AutoHeatService extends Service {
                     if (destroyed || !controller.isCarInfoConnected()) {
                         return;
                     }
+                    // Ensure climate POWER & AUTO are ON.
                     controller.sendCarInfoValue(VDBusController.MODULE_HVAC,
-                            VDBusController.CMD_HVAC_AUTO, 1);
+                            VDBusController.CMD_HVAC_POWER, VDBusController.SWITCH_ON);
+                    controller.sendCarInfoValue(VDBusController.MODULE_HVAC,
+                            VDBusController.CMD_HVAC_AUTO, VDBusController.SWITCH_ON);
+
+                    if (steering) {
+                        controller.sendCarInfoValue(VDBusController.MODULE_CAR_SETTING,
+                                VDBusController.CMD_CAR_STEERING_WHEEL_HEAT, VDBusController.SWITCH_ON);
+                    }
                     if (windshield) {
                         controller.sendCarInfoValue(VDBusController.MODULE_HVAC,
-                                VDBusController.CMD_HVAC_FRONT_GLASS_HEAT, 1);
+                                VDBusController.CMD_HVAC_FRONT_GLASS_HEAT, VDBusController.SWITCH_ON);
                     }
-                    Log.i(TAG, "Delayed climate tail sent (" + sourceFinal + ")");
+                    if (driverSeat) {
+                        sendDriverSeatHeat(VDBusController.SEAT_HEAT_LEVEL_3);
+                    }
+                    if (passengerSeat) {
+                        sendPassengerSeatHeat(VDBusController.SEAT_HEAT_LEVEL_3);
+                    }
+                    Log.i(TAG, "Climate + heaters sequence sent (" + sourceFinal + ")");
                 }
-            }, 150L);
+            }, 250L);
         }
 
         String actions = Formatters.selectedActions(settings);
@@ -564,13 +498,13 @@ public class AutoHeatService extends Service {
         if ("auto".equals(source)) {
             if (ok) {
                 result = "Автозапуск: улица " + tempText + " < " + thresholdText
-                        + "; включено: " + actions;
+                        + "; включено: климат + " + actions;
             } else {
                 result = "Автозапуск: ошибка отправки команд VDBus";
             }
         } else {
             if (ok) {
-                result = "Ручной тест: отправлены команды — " + actions;
+                result = "Ручной тест: отправлены команды — климат + " + actions;
             } else {
                 result = "Ручной тест: ошибка отправки команд VDBus";
             }
@@ -580,7 +514,44 @@ public class AutoHeatService extends Service {
         return ok;
     }
 
-    // ---- Notification ----------------------------------------------------
+    /**
+     * Sends driver seat heating across Desay SV Jaecoo/Chery candidate commands & payload formats
+     * (single-int and [zone, level] 2-int array) after HVAC power is active.
+     */
+    private void sendDriverSeatHeat(int level) {
+        // Format A: HVAC 5 / 7 / 66 with scalar level
+        controller.sendCarInfoValue(VDBusController.MODULE_HVAC,
+                VDBusController.CMD_HVAC_DRIVER_SEAT_HEAT, level);
+        controller.sendCarInfoValue(VDBusController.MODULE_HVAC,
+                VDBusController.CMD_HVAC_LEFT_SEAT_HEAT_ALT, level);
+        controller.sendCarInfoValue(VDBusController.MODULE_HVAC,
+                VDBusController.CMD_HVAC_SEAT_HEAT_66, level);
+        // Format B: [zone=1 (driver), level] 2-element int[] used on newer Desay SV HVAC builds
+        controller.sendCarInfoValues(VDBusController.MODULE_HVAC,
+                VDBusController.CMD_HVAC_DRIVER_SEAT_HEAT, new int[]{1, level});
+        // Format C: CAR_SETTING 95
+        controller.sendCarInfoValue(VDBusController.MODULE_CAR_SETTING,
+                VDBusController.CMD_CAR_DRIVER_SEAT_HEAT, level);
+    }
+
+    /**
+     * Sends passenger seat heating across Desay SV Jaecoo/Chery candidate commands & payload formats.
+     */
+    private void sendPassengerSeatHeat(int level) {
+        // Format A: HVAC 6 / 8 / 67 with scalar level
+        controller.sendCarInfoValue(VDBusController.MODULE_HVAC,
+                VDBusController.CMD_HVAC_PASSENGER_SEAT_HEAT, level);
+        controller.sendCarInfoValue(VDBusController.MODULE_HVAC,
+                VDBusController.CMD_HVAC_RIGHT_SEAT_HEAT_ALT, level);
+        controller.sendCarInfoValue(VDBusController.MODULE_HVAC,
+                VDBusController.CMD_HVAC_SEAT_HEAT_67, level);
+        // Format B: [zone=2 (passenger), level] 2-element int[]
+        controller.sendCarInfoValues(VDBusController.MODULE_HVAC,
+                VDBusController.CMD_HVAC_PASSENGER_SEAT_HEAT, new int[]{2, level});
+        // Format C: CAR_SETTING 96
+        controller.sendCarInfoValue(VDBusController.MODULE_CAR_SETTING,
+                VDBusController.CMD_CAR_PASSENGER_SEAT_HEAT, level);
+    }
 
     private void createNotificationChannel() {
         NotificationManager nm = getSystemService(NotificationManager.class);
@@ -589,9 +560,9 @@ public class AutoHeatService extends Service {
         }
         NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID,
-                getString(R.string.notif_channel_name),
+                "Мониторинг автозапуска",
                 NotificationManager.IMPORTANCE_LOW);
-        channel.setDescription(getString(R.string.notif_channel_desc));
+        channel.setDescription("Фоновый контроль запуска двигателя и обогревов");
         channel.setShowBadge(false);
         channel.enableLights(false);
         channel.enableVibration(false);
@@ -608,7 +579,7 @@ public class AutoHeatService extends Service {
         Notification.BigTextStyle style = new Notification.BigTextStyle().bigText(text);
         return new Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_heat)
-                .setContentTitle(getString(R.string.notif_title))
+                .setContentTitle("AutoHeat")
                 .setContentText(text)
                 .setStyle(style)
                 .setContentIntent(contentIntent)

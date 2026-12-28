@@ -14,16 +14,6 @@ import android.widget.TextView;
 
 /**
  * Main settings screen for AutoHeat (standard Android View, no AppCompat).
- *
- * <ul>
- *   <li>Opens {@link AutoHeatService#ACTION_START} so the monitor is running.</li>
- *   <li>Shows VDBus connection state (CAR_INFO / VEHICLE_HAL), engine state, outside
- *       temperature, STR/screen mode and the last result from {@link AppSettings}.</li>
- *   <li>Switches for steering wheel / driver seat / passenger seat / windshield heat and
- *       threshold buttons (-/+ from -30 to +20 °C). Changes send
- *       {@link AutoHeatService#ACTION_SETTINGS_CHANGED} to the service.</li>
- *   <li>Big "Тест обогревов сейчас" button starts {@link AutoHeatService#startTest(Context)}.</li>
- * </ul>
  */
 public class MainActivity extends Activity implements VDBusController.Listener {
     private static final long STATUS_REFRESH_MS = 2000L;
@@ -47,10 +37,7 @@ public class MainActivity extends Activity implements VDBusController.Listener {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-
-        // Make sure the monitor service is running when the settings screen opens.
         AutoHeatService.startWithAction(this, AutoHeatService.ACTION_START);
-
         buildUi();
         refreshStatus();
     }
@@ -69,15 +56,12 @@ public class MainActivity extends Activity implements VDBusController.Listener {
         uiHandler.removeCallbacks(statusRunnable);
     }
 
-    // ---- UI build -------------------------------------------------------
-
     private void buildUi() {
         ScrollView scroll = new ScrollView(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(20, 20, 20, 20);
 
-        // ---- Title ----
         TextView title = new TextView(this);
         title.setText("AutoHeat — обогрев при автозапуске");
         title.setTextSize(20f);
@@ -92,7 +76,6 @@ public class MainActivity extends Activity implements VDBusController.Listener {
 
         root.addView(makeSpacer());
 
-        // ---- Status block ----
         TextView statusHeader = new TextView(this);
         statusHeader.setText("Статус");
         statusHeader.setTextSize(16f);
@@ -122,7 +105,6 @@ public class MainActivity extends Activity implements VDBusController.Listener {
 
         root.addView(makeSpacer());
 
-        // ---- Heater zones ----
         TextView zonesHeader = new TextView(this);
         zonesHeader.setText("Обогреваемые зоны");
         zonesHeader.setTextSize(16f);
@@ -161,7 +143,6 @@ public class MainActivity extends Activity implements VDBusController.Listener {
 
         root.addView(makeSpacer());
 
-        // ---- Threshold ----
         TextView thrHeader = new TextView(this);
         thrHeader.setText("Порог включения (улица ниже этого значения, °C)");
         thrHeader.setTextSize(16f);
@@ -205,7 +186,6 @@ public class MainActivity extends Activity implements VDBusController.Listener {
 
         root.addView(makeSpacer());
 
-        // ---- Test button ----
         btnTest = new Button(this);
         btnTest.setText("Тест обогревов сейчас");
         btnTest.setTextSize(18f);
@@ -216,7 +196,6 @@ public class MainActivity extends Activity implements VDBusController.Listener {
             btnTest.setEnabled(false);
             btnTest.setText("Тест выполняется…");
             AutoHeatService.startTest(this);
-            // Re-enable and refresh status after the test has had time to complete.
             uiHandler.postDelayed(new Runnable() {
                 @Override
                 public void run() {
@@ -247,8 +226,6 @@ public class MainActivity extends Activity implements VDBusController.Listener {
         return v;
     }
 
-    // ---- Actions --------------------------------------------------------
-
     private void sendSettingsChanged() {
         Intent intent = new Intent(this, AutoHeatService.class);
         intent.setAction(AutoHeatService.ACTION_SETTINGS_CHANGED);
@@ -259,8 +236,6 @@ public class MainActivity extends Activity implements VDBusController.Listener {
         }
     }
 
-    // ---- Status refresh -------------------------------------------------
-
     private void refreshStatus() {
         VDBusController c = VDBusController.getInstance(this);
         if (c == null) {
@@ -269,7 +244,6 @@ public class MainActivity extends Activity implements VDBusController.Listener {
 
         AppSettings settings = new AppSettings(this);
 
-        // VDBus connection state.
         StringBuilder vdbus = new StringBuilder("VDBus: ");
         if (!c.isStarted()) {
             vdbus.append("не инициализирован");
@@ -284,7 +258,6 @@ public class MainActivity extends Activity implements VDBusController.Listener {
         }
         tvVdbus.setText(vdbus.toString());
 
-        // Engine state.
         boolean running = c.isEngineRunning();
         boolean hasData = c.hasEngineData();
         StringBuilder engine = new StringBuilder("Двигатель: ");
@@ -297,16 +270,15 @@ public class MainActivity extends Activity implements VDBusController.Listener {
         }
         tvEngine.setText(engine.toString());
 
-        // Outside temperature.
         StringBuilder temp = new StringBuilder("Улица: ");
         if (c.hasOutsideTemp()) {
-            temp.append(Formatters.formatTemp(c.getOutsideTempC()));
+            temp.append(Formatters.formatTemp(c.getOutsideTempC()))
+                .append(" (").append(c.getTempDiagnostics()).append(")");
         } else {
-            temp.append("н/д");
+            temp.append("н/д (").append(c.getTempDiagnostics()).append(")");
         }
         tvTemp.setText(temp.toString());
 
-        // STR / screen mode.
         StringBuilder str = new StringBuilder("Режим: ");
         if (c.isStrActive()) {
             str.append("STR (сон ГУ, состояние 40)");
@@ -317,14 +289,11 @@ public class MainActivity extends Activity implements VDBusController.Listener {
         }
         tvStr.setText(str.toString());
 
-        // Last result.
         tvLastResult.setText("Последний результат: " + settings.getLastResult());
 
-        // Threshold display.
         thresholdC = settings.getThresholdC();
         tvThreshold.setText(Formatters.formatTemp(thresholdC));
 
-        // Re-schedule periodic refresh.
         if (!isFinishing()) {
             uiHandler.postDelayed(statusRunnable, STATUS_REFRESH_MS);
         }
@@ -332,7 +301,6 @@ public class MainActivity extends Activity implements VDBusController.Listener {
 
     @Override
     public void onVdbusStateChanged() {
-        // VDBus callbacks may arrive on a binder thread — switch to the UI thread.
         uiHandler.post(this::refreshStatus);
     }
 }
