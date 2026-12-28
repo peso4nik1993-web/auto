@@ -117,7 +117,7 @@ public final class VDBusController {
     private volatile int remoteStart = VALUE_UNKNOWN;      // READONLY 60 (hypothesis/dictionary)
     private volatile int ignition = VALUE_UNKNOWN;         // READONLY 14
     private volatile int carPowerMode = VALUE_UNKNOWN;     // READONLY 13
-    private volatile int outsideTempC = INVALID_TEMP;      // HVAC 19 (raw value, +40 offset)
+    private volatile int outsideTempC = INVALID_TEMP;      // HVAC 19 (raw: step 0.5 C, offset +40)
     private volatile int outsideTempF = INVALID_TEMP;      // HVAC 27
     private volatile int strMcuMode = VALUE_UNKNOWN;       // VEHICLE_HAL 20758
 
@@ -673,14 +673,14 @@ public final class VDBusController {
     }
 
     /**
-     * Outside temperature in Celsius: HVAC 19 on Chery/Jaecoo VDBus uses a +40 offset
-     * (0 -> -40 C, 40 -> 0 C), falling back to converted HVAC 27 if needed.
+     * Outside temperature in Celsius: HVAC 19 on Chery/Jaecoo VDBus uses step 0.5 C
+     * with +40 offset (raw 76 -> -2 C, raw 80 -> 0 C), falling back to HVAC 27.
      * Returns {@link #INVALID_TEMP} when no reliable value is available.
      */
     public int getOutsideTempC() {
         int rawC = outsideTempC;
-        if (rawC != INVALID_TEMP && rawC >= 0 && rawC <= 140) {
-            return rawC - 40;
+        if (rawC != INVALID_TEMP && rawC >= 0 && rawC <= 260) {
+            return (int) Math.round(rawC * 0.5d) - 40;
         }
         int f = outsideTempF;
         if (f != INVALID_TEMP && f >= -76 && f <= 212) {
