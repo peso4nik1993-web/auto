@@ -20,7 +20,7 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Prepare paths, add crash screen and build APK
+      - name: Prepare paths, fix resources and build APK
         shell: pwsh
         run: |
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -97,7 +97,22 @@ jobs:
           '@
           [System.IO.File]::WriteAllText("$PWD\src\com\autoheat\app\AutoHeatApp.java", $appJava, $utf8NoBom)
 
-          # 4. Регистрируем CrashActivity в AndroidManifest.xml
+          # 4. Заменяем проблемные вызовы R.string и R.drawable в AutoHeatService.java и MainActivity.java
+          $servicePath = "$PWD\src\com\autoheat\app\AutoHeatService.java"
+          $serviceCode = [System.IO.File]::ReadAllText($servicePath)
+          $serviceCode = $serviceCode -replace "getString\(R\.string\.notif_channel_name\)", '"AutoHeat monitoring"'
+          $serviceCode = $serviceCode -replace "getString\(R\.string\.notif_channel_desc\)", '"Engine-start and outside-temperature monitor"'
+          $serviceCode = $serviceCode -replace "getString\(R\.string\.notif_title\)", '"AutoHeat"'
+          $serviceCode = $serviceCode -replace "getString\(R\.string\.app_name\)", '"AutoHeat"'
+          $serviceCode = $serviceCode -replace "R\.drawable\.ic_stat_heat", "android.R.drawable.ic_dialog_info"
+          [System.IO.File]::WriteAllText($servicePath, $serviceCode, $utf8NoBom)
+
+          $mainPath = "$PWD\src\com\autoheat\app\MainActivity.java"
+          $mainCode = [System.IO.File]::ReadAllText($mainPath)
+          $mainCode = $mainCode -replace "getString\(R\.string\.app_name\)", '"AutoHeat"'
+          [System.IO.File]::WriteAllText($mainPath, $mainCode, $utf8NoBom)
+
+          # 5. Регистрируем CrashActivity в AndroidManifest.xml
           $manifestPath = "$PWD\AndroidManifest.xml"
           $manifest = [System.IO.File]::ReadAllText($manifestPath)
           if ($manifest -notmatch "CrashActivity") {
@@ -105,7 +120,7 @@ jobs:
             [System.IO.File]::WriteAllText($manifestPath, $manifest, $utf8NoBom)
           }
 
-          # 5. Настраиваем пути SDK/JDK и собираем APK
+          # 6. Настраиваем пути SDK/JDK и собираем APK
           $jdk = "$env:JAVA_HOME\bin"
           $sdk = "$env:ANDROID_HOME"
           
