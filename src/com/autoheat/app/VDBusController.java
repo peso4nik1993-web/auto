@@ -42,6 +42,8 @@ public final class VDBusController {
 
     // MODULE_HVAC commands.
     public static final int CMD_HVAC_AUTO = 4;
+    public static final int CMD_HVAC_DRIVER_SEAT_HEAT = 5;
+    public static final int CMD_HVAC_PASSENGER_SEAT_HEAT = 6;
     public static final int CMD_HVAC_POWER = 9;
     public static final int CMD_HVAC_AC = 18;
     public static final int CMD_HVAC_OUTSIDE_TEMP_C = 19;
@@ -64,6 +66,8 @@ public final class VDBusController {
     /** Value 1 means ON for HVAC 9/4/18/65 and CAR_SETTING 160; 2 means OFF for HVAC 4/18/65. */
     public static final int SWITCH_ON = 1;
     public static final int SEAT_HEAT_LEVEL_1 = 1;
+    public static final int SEAT_HEAT_LEVEL_2 = 2;
+    public static final int SEAT_HEAT_LEVEL_3 = 3;
 
     // Raw VEHICLE_HAL (ServiceType 0) event: SV_MCU_POWER_MODE = 20758; 10 = entering STR.
     public static final int RAW_VEHICLE_HAL_MCU_POWER_MODE = 20758;
@@ -77,7 +81,7 @@ public final class VDBusController {
     private static final String KEY_VALUE = "VALUE";
 
     private static final int[] HVAC_SUB_IDS = {
-            1, 3, 4, 9, 18, 19, 24, 27, 65, 80
+            1, 3, 4, 5, 6, 9, 18, 19, 24, 27, 65, 80
     };
     private static final int[] CAR_SETTING_SUB_IDS = {
             93, 94, 95, 96, 160
@@ -113,7 +117,7 @@ public final class VDBusController {
     private volatile int remoteStart = VALUE_UNKNOWN;      // READONLY 60 (hypothesis/dictionary)
     private volatile int ignition = VALUE_UNKNOWN;         // READONLY 14
     private volatile int carPowerMode = VALUE_UNKNOWN;     // READONLY 13
-    private volatile int outsideTempC = INVALID_TEMP;      // HVAC 19
+    private volatile int outsideTempC = INVALID_TEMP;      // HVAC 19 (raw value, +40 offset)
     private volatile int outsideTempF = INVALID_TEMP;      // HVAC 27
     private volatile int strMcuMode = VALUE_UNKNOWN;       // VEHICLE_HAL 20758
 
@@ -123,8 +127,8 @@ public final class VDBusController {
     private volatile int hvacAc = VALUE_UNKNOWN;           // HVAC 18
     private volatile int frontGlassHeat = VALUE_UNKNOWN;   // HVAC 65
     private volatile int steeringWheelHeat = VALUE_UNKNOWN;// CAR_SETTING 160
-    private volatile int driverSeatHeat = VALUE_UNKNOWN;   // CAR_SETTING 95
-    private volatile int passengerSeatHeat = VALUE_UNKNOWN;// CAR_SETTING 96
+    private volatile int driverSeatHeat = VALUE_UNKNOWN;   // HVAC 5
+    private volatile int passengerSeatHeat = VALUE_UNKNOWN;// HVAC 6
 
     private final IVDBusNotify.Stub carInfoNotifyStub = new IVDBusNotify.Stub() {
         @Override
@@ -310,9 +314,9 @@ public final class VDBusController {
                 changed |= pollValue(MODULE_HVAC, CMD_HVAC_AC);
                 changed |= pollValue(MODULE_HVAC, CMD_HVAC_AUTO);
                 changed |= pollValue(MODULE_HVAC, CMD_HVAC_FRONT_GLASS_HEAT);
+                changed |= pollValue(MODULE_HVAC, CMD_HVAC_DRIVER_SEAT_HEAT);
+                changed |= pollValue(MODULE_HVAC, CMD_HVAC_PASSENGER_SEAT_HEAT);
                 changed |= pollValue(MODULE_CAR_SETTING, CMD_CAR_STEERING_WHEEL_HEAT);
-                changed |= pollValue(MODULE_CAR_SETTING, CMD_CAR_DRIVER_SEAT_HEAT);
-                changed |= pollValue(MODULE_CAR_SETTING, CMD_CAR_PASSENGER_SEAT_HEAT);
             }
         }
 
@@ -469,6 +473,10 @@ public final class VDBusController {
                             return setIfChanged(hvacAc, value, v -> hvacAc = v);
                         case CMD_HVAC_AUTO:
                             return setIfChanged(hvacAuto, value, v -> hvacAuto = v);
+                        case CMD_HVAC_DRIVER_SEAT_HEAT:
+                            return setIfChanged(driverSeatHeat, value, v -> driverSeatHeat = v);
+                        case CMD_HVAC_PASSENGER_SEAT_HEAT:
+                            return setIfChanged(passengerSeatHeat, value, v -> passengerSeatHeat = v);
                         case CMD_HVAC_FRONT_GLASS_HEAT:
                             return setIfChanged(frontGlassHeat, value, v -> frontGlassHeat = v);
                         default:
@@ -479,9 +487,15 @@ public final class VDBusController {
                         case CMD_CAR_STEERING_WHEEL_HEAT:
                             return setIfChanged(steeringWheelHeat, value, v -> steeringWheelHeat = v);
                         case CMD_CAR_DRIVER_SEAT_HEAT:
-                            return setIfChanged(driverSeatHeat, value, v -> driverSeatHeat = v);
+                            if (driverSeatHeat == VALUE_UNKNOWN) {
+                                return setIfChanged(driverSeatHeat, value, v -> driverSeatHeat = v);
+                            }
+                            return false;
                         case CMD_CAR_PASSENGER_SEAT_HEAT:
-                            return setIfChanged(passengerSeatHeat, value, v -> passengerSeatHeat = v);
+                            if (passengerSeatHeat == VALUE_UNKNOWN) {
+                                return setIfChanged(passengerSeatHeat, value, v -> passengerSeatHeat = v);
+                            }
+                            return false;
                         default:
                             return false;
                     }
@@ -535,21 +549,31 @@ public final class VDBusController {
 
     /**
      * Sends one command via MODULE_CAR_SETTING / MODULE_HVAC.
+     * Redirects legacy seat-heat commands (CAR_SETTING 95/96) to MODULE_HVAC (5/6).
      * Returns false only when VDBus is unavailable or the call threw.
      */
     public boolean sendCarInfoValue(int module, int cmd, int value) {
         if (!started || !inited || !carInfoInstalled || vdbus == null) {
             return false;
         }
+        int targetModule = module;
+        int targetCmd = cmd;
+        if (module == MODULE_CAR_SETTING && cmd == CMD_CAR_DRIVER_SEAT_HEAT) {
+            targetModule = MODULE_HVAC;
+            targetCmd = CMD_HVAC_DRIVER_SEAT_HEAT;
+        } else if (module == MODULE_CAR_SETTING && cmd == CMD_CAR_PASSENGER_SEAT_HEAT) {
+            targetModule = MODULE_HVAC;
+            targetCmd = CMD_HVAC_PASSENGER_SEAT_HEAT;
+        }
         try {
             Bundle payload = new Bundle();
-            payload.putInt(KEY_CMD_ID, cmd);
+            payload.putInt(KEY_CMD_ID, targetCmd);
             payload.putIntArray(KEY_VALUE, new int[]{value});
-            vdbus.set(new VDEvent(module, payload));
-            Log.i(TAG, "set(" + module + "," + cmd + ")=" + value);
+            vdbus.set(new VDEvent(targetModule, payload));
+            Log.i(TAG, "set(" + targetModule + "," + targetCmd + ")=" + value);
             return true;
         } catch (Throwable t) {
-            Log.e(TAG, "set(" + module + "," + cmd + ") failed", t);
+            Log.e(TAG, "set(" + targetModule + "," + targetCmd + ") failed", t);
             return false;
         }
     }
@@ -649,19 +673,25 @@ public final class VDBusController {
     }
 
     /**
-     * Outside temperature in Celsius: direct HVAC 19 if plausible, otherwise converted HVAC 27.
+     * Outside temperature in Celsius: HVAC 19 on Chery/Jaecoo VDBus uses a +40 offset
+     * (0 -> -40 C, 40 -> 0 C), falling back to converted HVAC 27 if needed.
      * Returns {@link #INVALID_TEMP} when no reliable value is available.
      */
     public int getOutsideTempC() {
-        int c = outsideTempC;
-        if (c != INVALID_TEMP && c >= -60 && c <= 100) {
-            return c;
+        int rawC = outsideTempC;
+        if (rawC != INVALID_TEMP && rawC >= 0 && rawC <= 140) {
+            return rawC - 40;
         }
         int f = outsideTempF;
         if (f != INVALID_TEMP && f >= -76 && f <= 212) {
             return (int) Math.round((f - 32.0d) * 5.0d / 9.0d);
         }
         return INVALID_TEMP;
+    }
+
+    /** Raw VDBus value for HVAC 19 (diagnostics). */
+    public int getRawOutsideTempC() {
+        return outsideTempC;
     }
 
     public boolean hasOutsideTemp() {
